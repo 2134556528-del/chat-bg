@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=520">
+    <title>Chat Application</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            background-color: #f5f5f5;
+        }
+        #chat-container {
+            max-width: 500px;
+            margin: 0 auto;
+            padding: 20px;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+            background: url("https://user68389.na.imgto.link/public/20261206/ca4486ddc8b94681f1339764-yuyulele.avif") no-repeat center / cover;           border-radius: 10px;
+            margin-top: 30px;
+        }
+        #chat-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 15px;
+        }
+        #chat-header img {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            margin-right: 10px;
+        }
+        #chat-header h2 {
+            margin: 0;
+            font-size: 18px;
+        }
+        #chat-status {
+            font-size: 14px;
+            color: #888;
+        }
+        #chatbox {
+            max-height: 500px;
+            overflow-y: auto;
+            margin-bottom: 15px;
+        }
+        .message {
+            display: flex;
+            align-items: flex-start;
+            margin-bottom: 15px;
+        }
+        .message img {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            margin-right: 10px;
+        }
+        .message-content {
+            padding: 10px;
+            border-radius: 10px;
+            background-color: #f2f2f2;
+            max-width: 70%;
+            word-wrap: break-word;
+        }
+		.sent {
+			flex-direction: row-reverse;
+		}
+
+        .sent .message-content {           
+            background-color: #DCF8C6; /* wx green #95ec69; */
+			margin-right: 10px;
+        }
+        .received .message-content {           
+            margin-right: 10px;
+			background-color: #f5f5f5;
+        }
+        #userMessage {
+            display: flex;
+            align-items: center;
+            background-color: #f2f2f2;
+            padding: 10px;
+            border-radius: 10px;
+        }
+        #userMessage img {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            margin-right: 10px;
+        }
+        #message {
+            flex-grow: 1;
+            padding: 8px;
+            border: none;
+            border-radius: 5px;
+        }
+        #send {
+            background-color: #4285F4;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            padding: 8px 15px;
+            cursor: pointer;
+        }
+        #send:focus {
+            outline: none;
+        }
+		
+		
+        .downloadNotice {
+            position: fixed;
+            bottom: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+			background-color: #ececec;
+            color: #fff;
+            padding: 10px 20px;
+            border-radius: 5px;
+            transition: opacity 0.5s ease;
+            opacity: 0;
+            z-index: 999;
+			
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+            border-radius: 10px;			
+        }		
+    </style>
+</head>
+
+<script src="https://www.bachinmaker.com/mqtt4.1.0.js"></script>
+
+<script>
+
+	function filterParam(str, maxLen = 32) {
+		if (!str) return "";
+		str = str.replace(/[^A-Za-z0-9\[\]]/g, "");
+		return str.substring(0, maxLen);
+	}
+
+	// 获取URL中的查询参数
+	const urlParams = new URLSearchParams(window.location.search);
+	const g_myuser = filterParam(urlParams.get('my_user'));
+	const g_chatuser = filterParam(urlParams.get('chat_user'));
+
+	// 服务器地址数组
+	const servers = [
+		'wss://a.bachinmaker.com:8863/mqtt',
+		'wss://b.bachinmaker.com:8863/mqtt',
+		'wss://c.bachinmaker.com:8863/mqtt'
+	];
+
+	// 随机选择服务器地址
+	function getRandomServer() {
+		return servers[Math.floor(Math.random() * servers.length)];
+	}	
+	
+	const myclientId = 'chatjs_' + Math.random().toString(16).substr(2, 8);	
+	const topic1 = 'box/' + g_myuser +'/message';
+	const topic2 = 'web_on_line' + g_myuser + g_chatuser;
+
+	var mqtt_connected = false;
+	var force_update = false;
+	var updating = false;
+	var g_lastId = 0;
+	
+	let do_not_connect = false;
+
+	const options = {
+
+		keepalive: 60,
+		clientId: myclientId,
+		protocolId: 'MQTT',
+		protocolVersion: 4,
+		clean: true,
+		reconnectPeriod: 1000,
+		connectTimeout: 30 * 1000,
+	  
+		username: 'bachin',
+		password: 'justmqtt',
+  
+	    will: {
+		topic: 'offline',
+		payload: g_myuser,
+		qos: 0,
+		retain: false
+		},
+	};
+	
+	let client = null;
+	let error_try = 0;
+	let host = null;
+	
+	function connectNewHost() {
+	
+		//oh, you saw those words!
+	
+		while(true) {		
+			const new_host = servers[Math.floor(Math.random() * servers.length)];
+			if(new_host != host){
+				host = new_host;
+				break;
+			}
+		}
+		
+		console.log('connecting to ', host);
+		
+		client = mqtt.connect(host, options);
+
+		client.on('connect', function () {
+
+			console.log('connected to MQTT broker',host);	
+			
+			client.subscribe([topic1,topic2],() => {
+			console.log('订阅主题');
+			});	   			
+			
+			const message = { message:"web online", id: myclientId};
+			client.publish(topic2, JSON.stringify(message), function (err) {
+				if (!err) {
+					console.log('on line notify ok!');
+				}
+			});			
+					   
+		   mqtt_connected = true;
+		   error_try = 0;
+		   
+		   showTitle('已连接');
+		   recvMessage();
+		});
+		
+		client.on('error', (err) => {
+		  console.log('connection error: ', err);
+		  client.end();
+		});
+
+		client.on('reconnect', () => {
+		  console.log('reconnecting...',error_try);
+		  error_try = error_try + 1;
+		});
+		
+		client.on("disconnect",function (packet) {
+			console.log("disconnect", packet);
+		});
+
+		client.on("offline",function () {
+				
+			mqtt_connected = false;
+			console.log("offline");			
+			showTitle('连接已断开');
+		});
+		
+		client.on("close",function () {
+			console.log("close");
+			
+			if(error_try === 2 && !do_not_connect) {
+				// 避免重复连接前一个未销毁的 client
+				client.end(true, () => {
+					setTimeout(connectNewHost, 1000); // 延迟2秒重新连接
+				});	
+			}
+		
+		});	
+
+		client.on('message', function (topic, message, packet) {
+
+			let data = JSON.parse(message.toString());
+			
+			if(data.message) {
+				console.log("my message",data.message);
+				if(data.message === "recv message"){
+					recvMessage();
+				}
+				if(data.message === "web online" && data.id  != myclientId){
+					do_not_connect = true;
+					showTitle('已在新页面登录，本页面连接断开');
+					client.end(true, () => {
+						console.log("客户端已主动断开");
+					});
+				}				
+			}
+			
+			if(data.messages) {
+				
+				// 得到每一列数据
+				data.messages.forEach(row => {
+					console.log("ID:", row.id);
+					console.log("owner:", row.owner);
+					console.log("send:", row.send);
+					console.log("recv:", row.recv);
+					console.log("nick:", row.nick);
+					console.log("message:", row.message);
+					console.log("time:", row.send_time);
+				   
+					if (Number(row.id) > Number(g_lastId)) {
+
+						g_lastId = row.id;
+						
+						//只显示当前聊天对象的信息
+						if(row.send === g_chatuser || row.recv === g_chatuser)
+							{
+							pushMessage(row.message,(row.send === g_myuser),row.send_time);
+							}
+						else
+							{
+							console.log("not message with",g_chatuser);
+							}
+						
+					}else{
+						console.log("fuck2");
+					}
+				});	
+
+				if(data.remain) {
+					console.log("remian!!!!!");
+					recvMessage();
+				}
+			}
+		});	
+	}
+		
+	connectNewHost();
+		
+	function recvMessage() {
+		
+		const topic = "webmsg";
+        const message = { op:"recv message", owner:g_myuser, id: g_lastId};
+
+        client.publish(topic, JSON.stringify(message), function (err) {
+            if (err) {
+                console.error('Error publishing:', err);
+            } else {
+                console.log('recvMessage ok!');
+            }
+        });			
+	}	
+	
+	function sendUserMessage(msg) {
+			
+		if (msg.length > 1024) {
+			return;
+		}		
+		const topic = "webmsg";
+        const message = { op:"send message", ver:"1", send:g_myuser, nick:"www", recv:g_chatuser, message: msg};
+
+        client.publish(topic, JSON.stringify(message), function (err) {
+            if (err) {
+                console.error('Error publishing:', err);
+            } else {
+                console.log('sendMqttMessage ok!');
+							
+				var messageInput = document.getElementById("message");
+				messageInput.value = "";
+            }
+        });			
+	}
+
+	function delMessages() {
+		
+		const topic = "webmsg";
+        const message = { op:"del message", owner:g_myuser, id: g_lastId};
+		
+        client.publish(topic, JSON.stringify(message), function (err) {
+            if (err) {
+                console.error('Error publishing:', err);
+            } else {
+                console.log('delMessages ok!');
+				
+				var div_chatbox = document.getElementById("chatbox");
+				div_chatbox.innerHTML = '';	
+				recvMessage();
+            }
+        });			
+	}	
+
+	
+</script> 
+
+<body>
+    <div id="chat-container">
+        <div id="chat-header">
+            <div id="chat-title">
+                <h3>连接中</h3>
+            </div>
+            <div id="chat-status">
+                <a href="#" onclick="delMessages()">删除所有记录</a>
+            </div>
+        </div>
+        <div id="chatbox"></div>
+        <div id="userMessage">
+            <input type="text" id="message" placeholder="在这里呼叫昱昱">
+            <button id="send">发送</button>
+        </div>
+    </div>
+			
+    <script>
+	
+		//祝你有美好的一天
+		function showTitle(msg) {
+			
+			var newHtml;
+			newHtml = '<h3>' + msg + '</h3>';
+			
+			var title_div = document.getElementById("chat-title");
+			title_div.innerHTML = newHtml;		
+		}
+		
+// ===== 时间控制 =====
+let lastMessageTime = 0;
+const TIME_GAP = 5 * 60 * 1000; // 5分钟（毫秒）
+
+function formatTime(date) {
+	
+    const now = new Date();
+
+    const h = String(date.getHours()).padStart(2, '0');
+    const m = String(date.getMinutes()).padStart(2, '0');
+    const timeStr = h + ':' + m;
+
+    // 今天
+    if (date.toDateString() === now.toDateString()) {
+        return timeStr;
+    }
+
+    // 昨天
+    const yesterday = new Date();
+    yesterday.setDate(now.getDate() - 1);
+    if (date.toDateString() === yesterday.toDateString()) {
+        return '昨天 ' + timeStr;
+    }
+
+    // 一周内 → 星期
+    const diff = now - date;
+    if (diff < 7 * 24 * 60 * 60 * 1000) {
+        const week = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+        return week[date.getDay()] + ' ' + timeStr;
+    }
+
+    // 更早 → 完整日期
+    const y = date.getFullYear();
+    const mo = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${mo}-${d} ${timeStr}`;	
+}
+
+function pushMessage(msg, isSend, sendTime) {
+
+    var chatbox = document.getElementById("chatbox");
+
+    let showTime = false;
+    let currentTime = 0;
+    let dateObj = null;
+
+    if (sendTime) {
+        // 关键：字符串转 Date（兼容 Safari）
+        dateObj = new Date(sendTime.replace(/-/g, '/'));
+        currentTime = dateObj.getTime();
+
+        if (!lastMessageTime || (currentTime - lastMessageTime) > TIME_GAP) {
+            showTime = true;
+            lastMessageTime = currentTime;
+        }
+    }
+
+    var timeHtml = '';
+    if (showTime && dateObj) {
+        timeHtml = '<div style="text-align:center;color:#999;font-size:12px;margin:10px 0;">'
+            + formatTime(dateObj) + '</div>';
+    }
+
+    var newHtml;
+
+    if (isSend) {
+        newHtml =
+            timeHtml +
+            '<div class="message sent"> \
+                <img src="icon_me.png"> \
+                <div class="message-content">' + msg + '</div> \
+            </div>';
+    } else {
+        newHtml =
+            timeHtml +
+            '<div class="message received"> \
+                <img src="icon_box.png"> \
+                <div class="message-content">' + msg + '</div> \
+            </div>';
+    }
+
+    chatbox.insertAdjacentHTML('beforeend', newHtml);
+    chatbox.scrollTop = chatbox.scrollHeight;
+}
+		
+        document.getElementById("send").addEventListener("click", function() {
+            var messageInput = document.getElementById("message");
+            var message = messageInput.value.trim();
+            if (message !== "") {
+			
+				const emojiRegex = /[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u;
+
+				if (emojiRegex.test(message)) {
+					alert("聊天盒子不支持表情符号（emoji），请删除后再发送。");
+					return;
+				}
+				
+				
+				//可以指定范围，也可以直接把相关符号写上来
+				const emojiRegex2 = /[\u{25A0}-\u{25FF}‿₃๑＾˘╰٩ᴖづ￣﹏˚₍˄·͈༝˄₎₊‧꒰ა໒꒱]/u;
+
+				if (emojiRegex2.test(message)) {
+					alert("内容包含有聊天盒子不可识别的符号，请删除后再发送。");
+					return;
+				}				
+		
+				if(do_not_connect) {
+					alert("连接已断开");
+					return;				
+				}
+				
+				sendUserMessage(message);			
+            }
+        });
+	
+		
+    </script>
+	
+	
+	<div id="bookmark-container" style="text-align: center; margin-top: 20px;">
+		[<a href="#" onclick="showBookmarkMessage()" style="text-decoration: none; color: #4285F4;">2026-8-3</a>，乐miss昱]
+	</div>
+
+	<div id="bookmark-message" style="display: none; text-align: center; margin-top: 10px; font-size: 14px; color: #666;">
+		请使用浏览器的“添加到书签”功能收藏本页面。
+	</div>
+
+	<script>
+	function showBookmarkMessage() {
+		// 适配不同设备的提示信息
+		const userAgent = navigator.userAgent.toLowerCase();
+		let message = "请使用浏览器的“添加到书签”功能收藏本页面。";
+		
+		if (userAgent.includes("iphone") || userAgent.includes("ipad")) {
+			message = "";
+		} else if (userAgent.includes("android")) {
+			message = "点击浏览器右上角的菜单按钮，然后选择“添加到主屏幕”即可收藏本页面。";
+		}
+
+		// 显示提示信息
+		const bookmarkMessage = document.getElementById("bookmark-message");
+		bookmarkMessage.innerText = message;
+		bookmarkMessage.style.display = "block";
+	}
+	</script>
+		
+	<!-- 下载链接 -->
+	<div id="downloadLink" style="display: none; text-align: center; margin-top: 20px;">
+	  <a href="https://bachinmaker.com/update/box/android-build-debug.apk"
+		 style="display: inline-block; text-decoration: none; color: #4285F4;padding: 10px 20px;border: 1px solid #4285F4;border-radius: 5px;" target="_blank" rel="noopener">
+		点击下载 Android 应用，实现消息提示功能。
+	  </a>
+	</div>
+
+	<script>
+		// 判断是否为 Android 系统
+		const ua = navigator.userAgent;
+		const isAndroid = /Android/i.test(ua);
+		const isWeChat = /MicroMessenger/i.test(ua);
+		const downloadLink = document.getElementById("downloadLink");
+
+		// 显示下载链接，仅在 Android 且不是微信中打开时
+		if (isAndroid && !isWeChat) {
+		  //downloadLink.style.display = "block";
+		}
+	</script>
+	
+</body>
+</html>
